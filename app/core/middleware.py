@@ -18,6 +18,7 @@ from app.core.logging import (
 )
 from app.core.metrics import (
     db_connections,
+    get_request_labels,
     http_request_duration_seconds,
     http_requests_total,
 )
@@ -37,6 +38,7 @@ class MetricsMiddleware(BaseHTTPMiddleware):
             Response: The response from the application
         """
         start_time = time.time()
+        method, endpoint = get_request_labels(request)
 
         try:
             response = await call_next(request)
@@ -48,9 +50,9 @@ class MetricsMiddleware(BaseHTTPMiddleware):
             duration = time.time() - start_time
 
             # Record metrics
-            http_requests_total.labels(method=request.method, endpoint=request.url.path, status=status_code).inc()
+            http_requests_total.labels(method=method, endpoint=endpoint, status=status_code).inc()
 
-            http_request_duration_seconds.labels(method=request.method, endpoint=request.url.path).observe(duration)
+            http_request_duration_seconds.labels(method=method, endpoint=endpoint).observe(duration)
 
         return response
 

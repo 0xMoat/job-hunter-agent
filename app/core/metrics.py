@@ -4,7 +4,17 @@ This module sets up and configures Prometheus metrics for monitoring the applica
 """
 
 from prometheus_client import Counter, Histogram, Gauge
+from starlette.middleware.base import RequestResponseEndpoint
+from starlette.requests import Request
+from starlette.responses import Response
+from starlette.routing import Match
 from starlette_prometheus import metrics, PrometheusMiddleware
+
+# Fixed label values for anything a client can choose freely, so that requests
+# cannot create an unbounded number of time series.
+UNMATCHED_PATH = "/other"
+UNKNOWN_METHOD = "OTHER"
+KNOWN_METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "CONNECT"})
 
 # Request metrics
 http_requests_total = Counter("http_requests_total", "Total number of HTTP requests", ["method", "endpoint", "status"])
@@ -105,6 +115,60 @@ active_streams = Gauge(
 )
 
 
+def get_request_labels(request: Request) -> tuple[str, str]:
+    """Return bounded (method, route template) metric labels for a request.
+
+    Follows the router's own precedence: the first full match, otherwise the first
+    path-only match (which the router answers with 405), otherwise unmatched.
+
+    Args:
+        request: The incoming request
+
+    Returns:
+        tuple[str, str]: The method label and the route template label
+    """
+    method = request.method if request.method in KNOWN_METHODS else UNKNOWN_METHOD
+    partial_path = None
+    for route in request.app.routes:
+        match, _ = route.matches(request.scope)
+        if match == Match.FULL:
+            return method, route.path
+        if match == Match.PARTIAL and partial_path is None:
+            partial_path = route.path
+    return method, partial_path or UNMATCHED_PATH
+
+
+class BoundedPrometheusMiddleware(PrometheusMiddleware):
+    """PrometheusMiddleware whose labels cannot grow with client-controlled input."""
+
+    async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
+        """Record metrics under a bounded method while forwarding the original request.
+
+        Args:
+            request: The incoming request
+            call_next: The next middleware or route handler
+
+        Returns:
+            Response: The response from the application
+        """
+        method, _ = get_request_labels(request)
+        labelled_request = Request({**request.scope, "method": method})
+        return await super().dispatch(labelled_request, lambda _: call_next(request))
+
+    @staticmethod
+    def get_path_template(request: Request) -> tuple[str, bool]:
+        """Return the route template, never the raw path.
+
+        Args:
+            request: The incoming request
+
+        Returns:
+            tuple[str, bool]: The route template and whether a route matched
+        """
+        _, path_template = get_request_labels(request)
+        return path_template, path_template != UNMATCHED_PATH
+
+
 def setup_metrics(app):
     """Set up Prometheus metrics middleware and endpoints.
 
@@ -112,7 +176,7 @@ def setup_metrics(app):
         app: FastAPI application instance
     """
     # Add Prometheus middleware
-    app.add_middleware(PrometheusMiddleware)
+    app.add_middleware(BoundedPrometheusMiddleware)
 
     # Add metrics endpoint
     app.add_route("/metrics", metrics)
