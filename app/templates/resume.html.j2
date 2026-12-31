@@ -38,11 +38,15 @@
     <h1>{{ resume.name_zh }}</h1>
     <div style="font-size:10pt;color:#555;">{{ resume.current_focus }}</div>
     <div class="contact">
-      <span>{{ resume.contact.location }}</span> |
-      <span>{{ resume.contact.phone }}</span> |
-      <span>{{ resume.contact.email }}</span>
-      {% if resume.contact.github %} | <span>GitHub: {{ resume.contact.github }}</span>{% endif %}
-      {% if resume.contact.linkedin %} | <span>LinkedIn: {{ resume.contact.linkedin }}</span>{% endif %}
+      {% set contact = resume.contact %}
+      {% set contact_parts = [
+        contact.location,
+        contact.phone,
+        contact.email,
+        "GitHub: " ~ contact.github if contact.github else "",
+        "LinkedIn: " ~ contact.linkedin if contact.linkedin else "",
+      ] | map("trim") | select | list %}
+      {% for part in contact_parts %}<span>{{ part }}</span>{% if not loop.last %} | {% endif %}{% endfor %}
     </div>
   </div>
 
