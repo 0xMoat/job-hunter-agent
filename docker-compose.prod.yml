@@ -5,12 +5,13 @@ services:
       args:
         APP_ENV: production
     network_mode: host
+    command: ["/app/.venv/bin/uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "8000"]
     env_file:
       - .env.production
     environment:
       - APP_ENV=production
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      test: ["CMD", "/app/.venv/bin/python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5).status==200 else 1)"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -30,6 +31,11 @@ services:
       - PGWEB_DATABASE_URL=postgres://jobhunter:jhAgent2026%21@127.0.0.1:5432/jobhunter_db?sslmode=disable
     command: ["--bind=127.0.0.1", "--listen=15050"]
     restart: always
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   # Prometheus — metrics collection
   prometheus:
@@ -42,11 +48,18 @@ services:
     command:
       - '--config.file=/etc/prometheus/prometheus.yml'
       - '--storage.tsdb.retention.time=30d'
+      - '--storage.tsdb.retention.size=6GB'
+      - '--web.enable-lifecycle'
     extra_hosts:
       - "host.docker.internal:host-gateway"
     networks:
       - monitoring
     restart: always
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   # Grafana — dashboards
   grafana:
@@ -62,9 +75,16 @@ services:
       - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:-jobhunter}
       - GF_USERS_ALLOW_SIGN_UP=false
       - GF_SERVER_ROOT_URL=https://grafana.mintmind.io
+      - GF_LOG_MODE=console
+      - GF_LOG_LEVEL=warn
     networks:
       - monitoring
     restart: always
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   # cAdvisor — container resource monitoring
   cadvisor:
@@ -79,6 +99,11 @@ services:
     networks:
       - monitoring
     restart: always
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
 networks:
   monitoring:

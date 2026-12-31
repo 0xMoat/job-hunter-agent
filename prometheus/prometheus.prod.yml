@@ -8,6 +8,31 @@ scrape_configs:
     scheme: 'http'
     static_configs:
       - targets: ['host.docker.internal:8000']
+    # Cardinality guard.
+    # Scanners request random URLs; every distinct URL used to create a new
+    # path_template/endpoint label value (4995 values -> 222k series -> 18G on disk).
+    # Anything outside the real route allowlist collapses into "/other".
+    # NOTE: the allowlist regex also matches the empty string on purpose, so
+    # metrics that do not carry the label at all are left untouched.
+    metric_relabel_configs:
+      # --- path_template ---
+      - source_labels: [path_template]
+        regex: '(|/other|/|/(auth|chatbot|resume|search|settings|tutorial|health|metrics|docs|redoc|openapi\.json|favicon\.ico|applications|listings|messages|preferences|sessions|session|status|config|chat|plan-execute|download|replay|run|seed|dismiss|google|system-prompt|langfuse-url)(/.*)?)'
+        target_label: __tmp_pt_ok
+        replacement: 'ok'
+      - source_labels: [__tmp_pt_ok]
+        regex: ''
+        target_label: path_template
+        replacement: '/other'
+      # --- endpoint ---
+      - source_labels: [endpoint]
+        regex: '(|/other|/|/(auth|chatbot|resume|search|settings|tutorial|health|metrics|docs|redoc|openapi\.json|favicon\.ico|applications|listings|messages|preferences|sessions|session|status|config|chat|plan-execute|download|replay|run|seed|dismiss|google|system-prompt|langfuse-url)(/.*)?)'
+        target_label: __tmp_ep_ok
+        replacement: 'ok'
+      - source_labels: [__tmp_ep_ok]
+        regex: ''
+        target_label: endpoint
+        replacement: '/other'
 
   - job_name: 'cadvisor'
     static_configs:
