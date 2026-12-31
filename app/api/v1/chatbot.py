@@ -236,12 +236,21 @@ async def plan_execute(
                 resume_payload = {"action": body.resume_action}
                 if body.resume_action == "revise":
                     resume_payload["feedback"] = body.feedback
+            user_statements: list[str] = []
+            if not is_resume:
+                try:
+                    history = await agent.get_chat_history(session.id)
+                    user_statements = [m.content for m in history if m.role == "user"]
+                except Exception:
+                    # Without them the resume check relies on the saved resume only.
+                    logger.exception("plan_execute_user_statements_failed", session_id=session.id)
             async for chunk in plan_execute_agent.astream(
                 goal=body.goal,
                 session_id=session.id,
                 user_id=str(session.user_id),
                 resume_thread_id=body.thread_id,
                 resume_payload=resume_payload,
+                user_statements=user_statements,
             ):
                 try:
                     parsed = _json.loads(chunk)

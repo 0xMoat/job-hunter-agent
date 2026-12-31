@@ -40,6 +40,8 @@ from app.core.config import (
     settings,
 )
 from app.core.langgraph.tools import tools
+from app.core.langgraph.tools._resume_fact_check import USER_STATEMENTS_KEY
+from app.core.langgraph.tools._resume_report import parse_result, reply_for_turn
 from app.core.logging import logger
 from app.core.metrics import (
     llm_inference_duration_seconds,
@@ -353,6 +355,12 @@ class LangGraphAgent:
                 environment=settings.ENVIRONMENT.value,
             )
 
+            # What changed in a resume is reported from the actual comparison,
+            # so the model's own account of it is replaced here.
+            resume_reply = reply_for_turn(self._get_recent_rounds(state.messages, 1), response_message.content)
+            if resume_reply is not None:
+                response_message.content = "" if response_message.tool_calls else resume_reply
+
             # Determine next node based on whether there are tool calls
             if response_message.tool_calls:
                 goto = "tool_call"
@@ -380,6 +388,12 @@ class LangGraphAgent:
         Returns:
             Command: Command object with updated messages and routing back to chat.
         """
+        # The user's own words count as evidence when a resume is fact-checked.
+        user_statements = [m.content for m in state.messages if isinstance(m, HumanMessage) and isinstance(m.content, str)]
+        tool_config = {
+            **config,
+            "configurable": {**config.get("configurable", {}), USER_STATEMENTS_KEY: user_statements},
+        }
         outputs = []
         for tool_call in state.messages[-1].tool_calls:
             tool_name = tool_call["name"]
@@ -399,7 +413,7 @@ class LangGraphAgent:
             )
             tool_start = time.monotonic()
             try:
-                tool_result = await self.tools_by_name[tool_name].ainvoke(tool_call["args"], config=config)
+                tool_result = await self.tools_by_name[tool_name].ainvoke(tool_call["args"], config=tool_config)
             except Exception:
                 tool_call_duration_seconds.labels(tool_name=tool_name, status="error").observe(
                     time.monotonic() - tool_start
@@ -518,6 +532,10 @@ class LangGraphAgent:
         # matching ToolMessage are silently dropped from the SSE feed.
         synthetic_tc_ids: set[str] = set()
 
+        # Once a resume result is in, the model's text is held back and the
+        # final reply from the chat node (see _chat) is sent instead.
+        resume_result_seen = False
+
         # Track current LangGraph node for node_enter / node_exit events
         _current_node: str | None = None
         _node_start_time: dict[str, float] = {}
@@ -528,8 +546,11 @@ class LangGraphAgent:
                 config,
                 stream_mode=["messages", "updates"],
             ):
-                # Handle "updates" events (currently no special processing needed)
                 if event_mode == "updates":
+                    if resume_result_seen:
+                        for msg in (event_data.get("chat") or {}).get("messages", []):
+                            if msg.content:
+                                yield _json.dumps({"type": "text", "content": msg.content, "done": False})
                     continue
 
                 # event_mode == "messages": unpack (token, metadata) tuple
@@ -602,7 +623,7 @@ class LangGraphAgent:
                                     }
                                 )
                             # Emit text content
-                            if token.content:
+                            if token.content and not resume_result_seen:
                                 yield _json.dumps(
                                     {
                                         "type": "text",
@@ -613,6 +634,8 @@ class LangGraphAgent:
                     elif isinstance(token, ToolMessage):
                         if _is_synthetic_tool_name(token.name) or token.tool_call_id in synthetic_tc_ids:
                             continue
+                        if parse_result(token.content) is not None:
+                            resume_result_seen = True
                         yield _json.dumps(
                             {
                                 "type": "tool_result",

@@ -80,6 +80,10 @@ class PlanExecuteState(BaseModel):
     response: str | None = Field(default=None, description="最终答复，由 Replanner 设置")
     long_term_memory: str = Field(default="", description="mem0 检索的用户画像")
     pending_applications: str = Field(default="", description="进入子图前快照")
+    user_statements: list[str] = Field(
+        default_factory=list,
+        description="用户本人在对话和修订意见里说过的话，核对简历内容时可作为依据",
+    )
     target_application_ids: list[int] = Field(
         default_factory=list,
         description="PE 启动时快照的目标卡片 id 列表",
