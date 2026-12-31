@@ -28,6 +28,13 @@ from psycopg_pool import AsyncConnectionPool
 
 from app.core.config import Environment, settings
 from app.core.langgraph.tools import tools
+from app.core.langgraph.tools._resume_fact_check import USER_STATEMENTS_KEY
+from app.core.langgraph.tools._resume_report import (
+    collect_results,
+    compose_reply,
+    parse_result,
+    strip_resume_talk,
+)
 from app.core.logging import logger
 from app.core.prompts import (
     load_plan_execute_planner_prompt,
@@ -35,6 +42,7 @@ from app.core.prompts import (
     load_fact_extraction_prompt,
 )
 from app.core.langgraph.dag import auto_fix_dag, degrade_to_serial, validate_dag
+from app.core.tutorial.content import TUTORIAL_SOURCE
 from app.schemas import Act, Plan, PlanExecuteState, PlanResponse, PlanStep, StepStatus
 from app.services.job_service import job_service
 
@@ -44,6 +52,12 @@ MAX_ITERATIONS = 20
 # like "生成 PDF"), which normally finishes in <30 s. Anything longer is
 # almost certainly an LLM self-correction loop or a hung upstream call.
 EXECUTOR_STEP_TIMEOUT_SECONDS = 180
+
+# A resume step writes the resume twice (Markdown + PDF JSON), each followed by
+# an LLM fact check and possibly one correction.
+EXECUTOR_STEP_TIMEOUT_BY_KIND: dict[str, int] = {
+    "resume": 360,
+}
 
 # Inner ReAct agent recursion budget. Each tool round costs ≈2 supersteps
 # (agent + tool), plus initial agent call + final answer + post_model_hook —
@@ -104,6 +118,10 @@ _APP_ID_RE = re.compile(r"application_id\s*[=:]\s*(\d+)")
 _CARD_ID_RE = re.compile(r"card\s*[=:]\s*(\d+)")
 
 
+# Marks step results that were composed from resume tool results.
+_RESUME_RESULT_PREFIX = "【简历处理结果】\n"
+
+
 def _classify_step_artifact(text: str) -> Optional[str]:
     """Return which artifact kind a plan step produces, or None if unrelated.
 
@@ -120,6 +138,35 @@ def _extract_application_id(text: str) -> Optional[int]:
     """Pull the target application_id out of a step's natural-language text."""
     m = _APP_ID_RE.search(text) or _CARD_ID_RE.search(text)
     return int(m.group(1)) if m else None
+
+
+def _resume_finished(app: Any) -> bool:
+    """Whether a card needs no further resume step.
+
+    The Markdown is saved before the PDF, so a rejected or failed PDF leaves
+    only the Markdown behind. Demo cards never have a PDF.
+    """
+    if not app.tailored_resume_text:
+        return False
+    return bool(getattr(app, "pdf_token", None)) or getattr(app, "source", None) == TUTORIAL_SOURCE
+
+
+def _result_preview(result: Optional[str]) -> str:
+    """Short step result for summaries; resume results are appended in full."""
+    result = result or ""
+    return "" if result.startswith(_RESUME_RESULT_PREFIX) else result[:200]
+
+
+def _with_resume_reports(content: str, step_results: dict[str, str]) -> str:
+    """Append the actual resume changes to the final answer.
+
+    Step results of resume steps are written by the tools (see _execute_step).
+    The model's own remarks about the resumes are dropped in favour of them.
+    """
+    reports = [r.removeprefix(_RESUME_RESULT_PREFIX) for r in step_results.values() if r.startswith(_RESUME_RESULT_PREFIX)]
+    if not reports:
+        return content
+    return "\n\n---\n\n".join(part for part in [strip_resume_talk(content), *reports] if part)
 
 
 def _is_synthetic_tool_name(name: Optional[str]) -> bool:
@@ -320,7 +367,7 @@ class PlanExecuteAgent:
             (app.match_breakdown, "score"),
             (app.gap_analysis_text, "gap"),
             (app.interview_questions_json, "interview"),
-            (app.tailored_resume_text, "resume"),
+            (_resume_finished(app), "resume"),
         ]
         tags = [f"{name}✓" for val, name in mapping if val]
         return " ".join(tags)
@@ -499,7 +546,7 @@ class PlanExecuteAgent:
                 "score": bool(a.match_breakdown),
                 "gap": bool(a.gap_analysis_text),
                 "interview": bool(a.interview_questions_json),
-                "resume": bool(a.tailored_resume_text),
+                "resume": _resume_finished(a),
             }
             for a in apps
             if a.id is not None
@@ -547,6 +594,7 @@ class PlanExecuteAgent:
                             "step_id": step.id,
                             "long_term_memory": state.long_term_memory or "",
                             "pending_applications": state.pending_applications or "",
+                            "user_statements": state.user_statements,
                         },
                     )
                 )
@@ -581,8 +629,8 @@ class PlanExecuteAgent:
         """Execute a single plan step dispatched by Send().
 
         Receives a dict payload: {"step": PlanStep, "long_term_memory": str,
-        "pending_applications": str}. Returns step_results and step_status
-        updates keyed by the step's id.
+        "pending_applications": str, "user_statements": list[str]}. Returns
+        step_results and step_status updates keyed by the step's id.
         """
         step: PlanStep = state["step"]
         long_term_memory: str = state.get("long_term_memory", "")
@@ -639,6 +687,8 @@ class PlanExecuteAgent:
                 "前置 research step 已保存的调研摘要。`trigger_resume_studio_skill` 返回时"
                 "自动注入用户简历和 JD 上下文，**直接** 据此产出 tailored resume Markdown，"
                 "调 save_tailored_resume 落盘，再调 generate_resume_pdf 生成 PDF。"
+                "简历里的事实只能来自用户简历，JD、调研摘要、评分和 gap 分析都不是用户经历的依据；"
+                "简历没写的字段留空。工具核对不通过时，按返回的清单删掉或改回原句，再调用一次。"
                 "整步预算 10 次工具调用足够 (3 个 bundle + 最多 2 次重试)，**任何**搜索"
                 "尝试都是浪费预算并最终导致 BUDGET_EXHAUSTED 失败。\n\n"
             )
@@ -668,6 +718,11 @@ class PlanExecuteAgent:
         # step can't consume the outer graph's allowance.
         child_config = dict(config or {})
         child_config["recursion_limit"] = recursion_limit
+        child_config["configurable"] = {
+            **child_config.get("configurable", {}),
+            USER_STATEMENTS_KEY: state.get("user_statements") or [],
+        }
+        step_timeout = EXECUTOR_STEP_TIMEOUT_BY_KIND.get(kind, EXECUTOR_STEP_TIMEOUT_SECONDS)
 
         status = StepStatus.DONE.value
         step_start = time.time()
@@ -683,7 +738,7 @@ class PlanExecuteAgent:
                     },
                     config=child_config,
                 ),
-                timeout=EXECUTOR_STEP_TIMEOUT_SECONDS,
+                timeout=step_timeout,
             )
             messages = result.get("messages", [])
             loop_offender = _detect_repeated_tool_call(messages)
@@ -717,15 +772,21 @@ class PlanExecuteAgent:
                             step_id=step.id,
                             step_text=step.text,
                         )
+                resume_results = collect_results(messages)
+                if resume_results:
+                    # Report what the tools did, not what the model says it did.
+                    result_text = _RESUME_RESULT_PREFIX + compose_reply(resume_results)
+                    if not all(r.ok for r in resume_results):
+                        status = StepStatus.FAILED.value
                 logger.info("pe_step_executed", step_id=step.id, step_text=step.text)
         except asyncio.TimeoutError:
-            result_text = f"TIMEOUT: 该步骤执行超过 {EXECUTOR_STEP_TIMEOUT_SECONDS} 秒未完成，已中止。"
+            result_text = f"TIMEOUT: 该步骤执行超过 {step_timeout} 秒未完成，已中止。"
             status = StepStatus.FAILED.value
             logger.warning(
                 "pe_step_timed_out",
                 step_id=step.id,
                 step_text=step.text,
-                timeout_seconds=EXECUTOR_STEP_TIMEOUT_SECONDS,
+                timeout_seconds=step_timeout,
             )
         except Exception as e:
             result_text = f"FAILED: {e!s}"
@@ -802,6 +863,7 @@ class PlanExecuteAgent:
             logger.info("pe_approval_revise", round=next_round, feedback_len=len(feedback or ""))
             return {
                 "user_feedback": feedback or "",
+                "user_statements": [*state.user_statements, feedback] if feedback else state.user_statements,
                 "approval_round": next_round,
                 "pending_revise": True,
             }
@@ -921,11 +983,15 @@ class PlanExecuteAgent:
         except Exception:
             logger.exception("pe_replanner_failed_fallback_to_summary")
             summary = "## 已完成\n" + "\n".join(
-                f"- [{s.id}] {s.text}\n  {state.step_results.get(s.id, '')[:200]}"
+                f"- [{s.id}] {s.text}\n  {_result_preview(state.step_results.get(s.id))}"
                 for s in state.plan
                 if state.step_status.get(s.id) == StepStatus.DONE.value
             )
-            return {"response": summary, "pending_revise": False, "user_feedback": None}
+            return {
+                "response": _with_resume_reports(summary, state.step_results),
+                "pending_revise": False,
+                "user_feedback": None,
+            }
 
         # After consuming user_feedback (if any), clear it so the next round
         # isn't polluted by stale input.
@@ -954,7 +1020,11 @@ class PlanExecuteAgent:
                     **updates,
                 }
             logger.info("pe_replan_finish", iterations=state.iterations)
-            return {"response": act.action.content, "pending_revise": False, **updates}
+            return {
+                "response": _with_resume_reports(act.action.content, state.step_results),
+                "pending_revise": False,
+                **updates,
+            }
 
         # Replanner returned a new Plan — initialize fresh step_status/step_results
         new_steps = act.action.steps
@@ -1187,6 +1257,7 @@ class PlanExecuteAgent:
         user_id: str,
         resume_thread_id: str | None = None,
         resume_payload: dict | None = None,
+        user_statements: list[str] | None = None,
     ) -> AsyncGenerator[str, None]:
         """Stream SSE JSON chunks for a Plan-and-Execute run.
 
@@ -1201,6 +1272,10 @@ class PlanExecuteAgent:
           step_completed, step_skipped, plan_revised,
           awaiting_approval (terminal), final_response (terminal),
           error (terminal).
+
+        ``user_statements`` are the user's own chat messages. They count as
+        evidence when a resume is fact-checked; ``goal`` does not, because the
+        chat model may have written it.
         """
         if self._graph is None:
             await self.create_graph()
@@ -1226,6 +1301,7 @@ class PlanExecuteAgent:
                 "long_term_memory": long_term_memory or "",
                 "pending_applications": pending,
                 "target_application_ids": target_ids,
+                "user_statements": user_statements or [],
             }
         else:
             pe_thread_id = resume_thread_id
@@ -1271,6 +1347,8 @@ class PlanExecuteAgent:
         # (e.g. _Breakdown from score_jd_match). Tracked so later arg-delta
         # chunks for the same id can be silently dropped.
         synthetic_tc_ids: set[str] = set()
+        # Steps whose resume result is in; the model's own summary is held back.
+        resume_reported_steps: set[str] = set()
         event: dict = {}
         # Namespace → step_id mapping for parallel executor streaming.
         # When _emit_step_event emits step_started for a step, that id is
@@ -1524,7 +1602,7 @@ class PlanExecuteAgent:
                                             "done": False,
                                         }
                                     )
-                        elif token.content:
+                        elif token.content and active_step_id not in resume_reported_steps:
                             # Plain text delta — the ReAct agent's final
                             # answer for this step, streamed character by
                             # character.
@@ -1542,6 +1620,8 @@ class PlanExecuteAgent:
                     elif isinstance(token, ToolMessage):
                         if _is_synthetic_tool_name(token.name) or token.tool_call_id in synthetic_tc_ids:
                             continue
+                        if parse_result(token.content) is not None:
+                            resume_reported_steps.add(active_step_id)
                         yield _json.dumps(
                             {
                                 "type": "step_tool_result",
@@ -1597,14 +1677,14 @@ class PlanExecuteAgent:
                     )
                 elif done_steps:
                     summary = "## 执行结束\n" + "\n".join(
-                        f"- [{s.id}] {s.text}\n  {(f_results.get(s.id) or '')[:200]}" for s in done_steps
+                        f"- [{s.id}] {s.text}\n  {_result_preview(f_results.get(s.id))}" for s in done_steps
                     )
                 else:
                     summary = "执行结束，无可汇报的步骤。"
                 yield _json.dumps(
                     {
                         "type": "final_response",
-                        "content": summary,
+                        "content": _with_resume_reports(summary, f_results),
                         "done": True,
                     }
                 )

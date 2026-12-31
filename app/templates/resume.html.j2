@@ -36,7 +36,7 @@
   <div class="header">
     <div class="name-en">{{ resume.name_en }}</div>
     <h1>{{ resume.name_zh }}</h1>
-    <div style="font-size:10pt;color:#555;">{{ resume.current_focus }}</div>
+    {% if resume.current_focus %}<div style="font-size:10pt;color:#555;">求职方向：{{ resume.current_focus }}</div>{% endif %}
     <div class="contact">
       <span>{{ resume.contact.location }}</span> |
       <span>{{ resume.contact.phone }}</span> |
@@ -46,9 +46,12 @@
     </div>
   </div>
 
+  {% if resume.summary %}
   <h2>个人总结</h2>
   <div class="summary">{{ resume.summary }}</div>
+  {% endif %}
 
+  {% if resume.skills %}
   <h2>核心技能</h2>
   {% for group in resume.skills %}
   <div class="skill-group">
@@ -56,15 +59,16 @@
     {% for item in group.items %}{{ item.name }}{% if not loop.last %}、{% endif %}{% endfor %}
   </div>
   {% endfor %}
+  {% endif %}
 
   {% if resume.projects %}
-  <h2>个人项目</h2>
+  <h2>项目经历</h2>
   {% for proj in resume.projects %}
   <div class="project">
     <span class="project-header">{{ proj.name }}</span>
-    <span class="project-status"> — {{ proj.status }}</span>
+    {% if proj.status %}<span class="project-status"> — {{ proj.status }}</span>{% endif %}
     {% if proj.url %}<span style="font-size:8pt;"> ({{ proj.url }})</span>{% endif %}
-    <div style="font-size:9pt;color:#555;margin:1mm 0;">{{ proj.description }}</div>
+    {% if proj.description %}<div style="font-size:9pt;color:#555;margin:1mm 0;">{{ proj.description }}</div>{% endif %}
     <ul>
       {% for point in proj.points %}
       <li>{{ point | bold_code }}</li>
@@ -74,6 +78,7 @@
   {% endfor %}
   {% endif %}
 
+  {% if resume.experience %}
   <h2>工作经历</h2>
   {% for job in resume.experience %}
   <div style="margin-bottom:4mm;">
@@ -84,7 +89,7 @@
     <div class="job-role">{{ job.role }}</div>
     {% for sp in job.sub_projects %}
     <div class="sub-project">
-      <h4>{{ sp.name }}</h4>
+      {% if sp.name %}<h4>{{ sp.name }}</h4>{% endif %}
       <ul>
         {% for point in sp.points %}
         <li>{{ point | bold_code }}</li>
@@ -94,14 +99,18 @@
     {% endfor %}
   </div>
   {% endfor %}
+  {% endif %}
 
+  {% if resume.education %}
   <h2>教育背景</h2>
   {% for edu in resume.education %}
   <div class="edu">
     <span class="edu-school">{{ edu.school }}</span>
-    <span class="edu-meta"> — {{ edu.degree }} | {{ edu.dates }}</span>
+    {% set edu_meta = [edu.degree, edu.dates] | select | join(" | ") %}
+    {% if edu_meta %}<span class="edu-meta"> — {{ edu_meta }}</span>{% endif %}
   </div>
   {% endfor %}
+  {% endif %}
 
 </body>
 </html>
