@@ -50,7 +50,7 @@ from app.core.metrics import (
     tool_call_duration_seconds,
     tool_call_total,
 )
-from app.core.prompts import load_fact_extraction_prompt, load_system_prompt
+from app.core.prompts import load_fact_extraction_prompt, load_system_prompt, resume_status_section
 from app.schemas import (
     GraphState,
     HistoryMessage,
@@ -337,6 +337,8 @@ class LangGraphAgent:
                 pending_applications=state.pending_applications,
             )
 
+        SYSTEM_PROMPT += resume_status_section(config["configurable"].get("resume_status"))
+
         # Prepare messages with system prompt
         messages = prepare_messages(state.messages, current_llm, SYSTEM_PROMPT)
 
@@ -488,6 +490,7 @@ class LangGraphAgent:
         session_id: str,
         user_id: Optional[str] = None,
         custom_system_prompt: Optional[str] = None,
+        resume_status: Optional[str] = None,
     ) -> AsyncGenerator[str, None]:
         """Get a stream response from the LLM.
 
@@ -495,6 +498,8 @@ class LangGraphAgent:
             messages (list[Message]): The messages to send to the LLM.
             session_id (str): The session ID for the conversation.
             user_id (Optional[str]): The user ID for the conversation.
+            custom_system_prompt (Optional[str]): The user's own system prompt, if any.
+            resume_status (Optional[str]): Whether the user has saved a resume.
 
         Yields:
             str: Tokens of the LLM response.
@@ -507,6 +512,7 @@ class LangGraphAgent:
                 "thread_id": session_id,
                 "user_id": user_id,
                 "custom_system_prompt": custom_system_prompt,
+                "resume_status": resume_status,
             },
             "callbacks": [langfuse_handler],
             "metadata": {

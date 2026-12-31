@@ -23,6 +23,7 @@ from app.core.langgraph.graph import LangGraphAgent
 from app.core.langgraph.plan_execute import ACTIVE_PE_THREADS, PlanExecuteAgent
 from app.core.limiter import limiter
 from app.core.logging import logger
+from app.core.prompts import resume_status
 from app.core.metrics import (
     active_streams,
     llm_e2e_latency_seconds,
@@ -110,6 +111,7 @@ async def chat_stream(
                         session.id,
                         user_id=session.user_id,
                         custom_system_prompt=custom_prompt,
+                        resume_status=resume_status(user),
                     ):
                         try:
                             parsed = _json.loads(chunk)

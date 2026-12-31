@@ -13,6 +13,7 @@ from .resume_pdf import generate_resume_pdf
 from .resume_studio import trigger_resume_studio_skill
 from .save_company_research import save_company_research
 from .save_tailored_resume import save_tailored_resume
+from .saved_resume import get_saved_resume
 from .score_jd_match import score_jd_match
 from .start_plan_execute import start_plan_execute
 
@@ -22,6 +23,7 @@ tools: list[BaseTool] = [
     application_tracker_tool,
     job_preferences_tool,
     duckduckgo_search_tool,
+    get_saved_resume,
     trigger_resume_studio_skill,
     generate_resume_pdf,
     save_company_research,
