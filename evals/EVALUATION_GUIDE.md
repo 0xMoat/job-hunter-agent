@@ -406,3 +406,14 @@ flowchart TB
 - `evals/helpers.py` → 不再需要（Langfuse Dashboard 替代本地 JSON 报告）
 - `evals/schemas.py` → `langfuse.Evaluation` 替代
 - `evals/main.py` → `evals/experiment.py` 替代
+
+### 简历事实核对评测
+
+`evals/resume_check_eval.py` 用 `evals/resume_cases.py` 里的四份虚构简历，走真实的生成、核对和重试流程，统计首次通过率、最终误拦率、漏拦数、耗时和 token 用量。不连接数据库，不渲染 PDF，不读取任何 `.env` 文件。
+
+```bash
+uv run python -m evals.resume_check_eval --fake                   # 假模型，只检查脚本能否运行
+DEEPSEEK_API_KEY=... uv run python -m evals.resume_check_eval     # 真实模型，默认 12 次对话，最多 120 次模型调用
+```
+
+可用 `--runs`、`--concurrency`、`--max-calls`、`--cases` 调整。每次被拦的内容和原因会打印出来，并写入 `evals/reports/` 下的 JSON。

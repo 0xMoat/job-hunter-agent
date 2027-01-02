@@ -18,6 +18,7 @@ from app.schemas import PlanStep
 from app.services.database import database_service
 from app.services.job_service import job_service
 from tests.integration.test_chat_stream import _ScriptedStreamingFake
+from evals.resume_cases import BACKEND
 from tests.support.fake_llm import inject_main_llm
 
 RESUME = """测试用户
@@ -235,6 +236,25 @@ async def test_markdown_resume_is_checked_before_saving(test_user, card, judge):
     good = "## 项目经历\n- 设计评测集，准确率提升 15 个百分点"
     await save_tailored_resume.ainvoke({"application_id": card.id, "content": good}, config=config)
     assert (await job_service.get_application_for_user(test_user.id, card.id)).tailored_resume_text == good
+
+
+async def test_technology_in_the_resume_survives_an_incomplete_quote(test_user, judge, rendered):
+    """The reported case: the judge quotes the job but not the line that says "Java"."""
+    await database_service.update_user_resume(test_user.id, BACKEND.resume)
+    card = await job_service.add_application(
+        user_id=test_user.id, company=BACKEND.company, title=BACKEND.title, url=None
+    )
+    probe = BACKEND.allow[0]
+    judge.overrides[probe.text] = {"quotes": list(probe.quotes)}
+    data = {"name_zh": "周样例", **probe.data}
+    result = await _generate(test_user, card, data, statements=[BACKEND.message])
+    assert len(rendered) == 1 and FAKE_URL in result
+
+    # The JD is pasted into the message only; its technologies still do not count.
+    data = {"name_zh": "周样例", "summary": "熟悉 Java、Kubernetes 的后端开发工程师。"}
+    judge.overrides["Kubernetes"] = {"quotes": [*BACKEND.resume.splitlines(), BACKEND.message]}
+    result = await _generate(test_user, card, data, statements=[BACKEND.message])
+    assert len(rendered) == 1 and "kubernetes" in result
 
 
 # ---------- chat reply ----------
