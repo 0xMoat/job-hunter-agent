@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any, Iterable, Optional
 
 from app.core.langgraph.tools._resume_fact_check import CheckedClaim, Sources, normalize, numbers
+from app.core.langgraph.tools._resume_sections import section_kind
 
 REPORT_MARKER = "【简历改动核对】"
 REJECTED_MARKER = "【简历核对未通过】"
@@ -64,6 +65,7 @@ def build_change_report(checked: list[CheckedClaim], sources: Sources, final_tex
         for line in sources.resume_lines()
         if normalize(line) not in used
         and not line.startswith("#")
+        and not section_kind(line)
         and len(normalize(line)) > 8
         and normalize(line).lstrip("-*•·") not in final
     ]

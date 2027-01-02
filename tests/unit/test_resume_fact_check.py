@@ -18,6 +18,7 @@ from app.core.langgraph.tools._resume_fact_check import (
     strong_wording,
 )
 from app.core.langgraph.tools._resume_report import (
+    build_change_report,
     format_rejection,
     format_success,
     reply_for_turn,
@@ -133,6 +134,13 @@ def test_template_leaves_no_trace_of_blank_fields():
     assert " — " not in body
     for heading in ("个人总结", "核心技能", "工作经历", "教育背景", "求职方向"):
         assert heading not in body
+
+
+def test_section_titles_are_not_reported_as_omitted():
+    resume = "EDUCATION\nWORK EXPERIENCE\nExample University, BSc Statistics"
+    report = build_change_report([], Sources(resume=resume), "")
+    assert "EDUCATION" not in report and "WORK EXPERIENCE" not in report
+    assert "Example University" in report
 
 
 def _turn(*results, extra=()):
