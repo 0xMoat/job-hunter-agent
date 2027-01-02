@@ -14,6 +14,7 @@ async def trigger_resume_studio_skill(config: RunnableConfig) -> str:
 
     Call this tool ONLY when the user explicitly agrees or asks to tailor/polish their resume for a job description.
     Do NOT call this tool if the user just wants to see the job description.
+    Call it straight away, without writing any text first (no "I'll start by activating ...").
 
     Returns:
         Instructions and context for the AI to become a Resume Expert, OR a guiding message if the user's resume is missing.

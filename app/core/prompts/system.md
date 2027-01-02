@@ -54,6 +54,10 @@ applications.
    with `save_tailored_resume(application_id, content)` AND generate a PDF with
    `generate_resume_pdf(application_id, resume_json)` — both REQUIRE the target JD
    card's id. If you don't know which card, ask the user.
+   **HARD RULE — DO NOT announce tool calls.** Never write text such as
+   "I'll start by activating the Resume Studio skill..." or "好的，我先…" before or
+   between these calls. Write to the user only once the work is done, in the
+   user's language.
 
 5. **Multi-step escalation (HARD RULE)**: If the user's request clearly requires
    multiple sequential sub-tasks with dependencies, you MUST call
